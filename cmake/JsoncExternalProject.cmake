@@ -13,9 +13,17 @@ FetchContent_Declare(json-c
 FetchContent_MakeAvailable(json-c)
 
 # Chiaki includes headers as <json-c/json_object.h> but FetchContent provides
-# them without the json-c/ prefix. Create a symlink bridge directory.
+# them without the json-c/ prefix. Bridge the include path: on Windows the
+# symlink requires Developer Mode / admin privileges, so copy the headers
+# instead; other platforms use a symlink.
 set(JSONC_PREFIX_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/json-c-prefix-include")
 file(MAKE_DIRECTORY "${JSONC_PREFIX_INCLUDE_DIR}")
 if(NOT EXISTS "${JSONC_PREFIX_INCLUDE_DIR}/json-c")
-	file(CREATE_LINK "${json-c_SOURCE_DIR}" "${JSONC_PREFIX_INCLUDE_DIR}/json-c" SYMBOLIC)
+	if(WIN32)
+		file(MAKE_DIRECTORY "${JSONC_PREFIX_INCLUDE_DIR}/json-c")
+		file(GLOB JSONC_HEADERS "${json-c_SOURCE_DIR}/*.h")
+		file(COPY ${JSONC_HEADERS} DESTINATION "${JSONC_PREFIX_INCLUDE_DIR}/json-c")
+	else()
+		file(CREATE_LINK "${json-c_SOURCE_DIR}" "${JSONC_PREFIX_INCLUDE_DIR}/json-c" SYMBOLIC)
+	endif()
 endif()

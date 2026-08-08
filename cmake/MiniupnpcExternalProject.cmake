@@ -14,9 +14,17 @@ FetchContent_Declare(miniupnpc
 FetchContent_MakeAvailable(miniupnpc)
 
 # Chiaki includes headers as <miniupnpc/miniupnpc.h> but FetchContent provides
-# them without the prefix. Create a symlink bridge directory.
+# them without the prefix. Bridge the include path: on Windows the symlink
+# requires Developer Mode / admin privileges, so copy the headers instead;
+# other platforms use a symlink.
 set(MINIUPNPC_PREFIX_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/miniupnpc-prefix-include")
 file(MAKE_DIRECTORY "${MINIUPNPC_PREFIX_INCLUDE_DIR}")
 if(NOT EXISTS "${MINIUPNPC_PREFIX_INCLUDE_DIR}/miniupnpc")
-	file(CREATE_LINK "${miniupnpc_SOURCE_DIR}/miniupnpc/include" "${MINIUPNPC_PREFIX_INCLUDE_DIR}/miniupnpc" SYMBOLIC)
+	if(WIN32)
+		file(MAKE_DIRECTORY "${MINIUPNPC_PREFIX_INCLUDE_DIR}/miniupnpc")
+		file(GLOB MINIUPNPC_HEADERS "${miniupnpc_SOURCE_DIR}/miniupnpc/include/*.h")
+		file(COPY ${MINIUPNPC_HEADERS} DESTINATION "${MINIUPNPC_PREFIX_INCLUDE_DIR}/miniupnpc")
+	else()
+		file(CREATE_LINK "${miniupnpc_SOURCE_DIR}/miniupnpc/include" "${MINIUPNPC_PREFIX_INCLUDE_DIR}/miniupnpc" SYMBOLIC)
+	endif()
 endif()
