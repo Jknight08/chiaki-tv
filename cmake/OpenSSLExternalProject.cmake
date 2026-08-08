@@ -20,7 +20,15 @@ if(ANDROID_ABI)
 
 	set(OPENSSL_CONFIG_EXTRA_ARGS "-D__ANDROID_API__=${ANDROID_NATIVE_API_LEVEL}")
 	get_filename_component(ANDROID_NDK_BIN_PATH "${CMAKE_C_COMPILER}" DIRECTORY)
-	set(OPENSSL_BUILD_ENV "ANDROID_NDK_HOME=${ANDROID_NDK}" "PATH=${ANDROID_NDK_BIN_PATH}:$ENV{PATH}")
+	if(CMAKE_HOST_WIN32)
+		# On Windows, passing the whole PATH through `cmake -E env` breaks because
+		# ExternalProject serializes its command arguments with ';' separators.
+		# Inherit the process PATH instead (the build must be launched with the
+		# NDK bin + Perl dirs in PATH).
+		set(OPENSSL_BUILD_ENV "ANDROID_NDK_HOME=${ANDROID_NDK}" "CC=${CMAKE_C_COMPILER}" "CONFIGURE_CHECKER_WARN=1")
+	else()
+		set(OPENSSL_BUILD_ENV "ANDROID_NDK_HOME=${ANDROID_NDK}" "PATH=${ANDROID_NDK_BIN_PATH}:$ENV{PATH}")
+	endif()
 else()
 	if(UNIX AND NOT APPLE AND CMAKE_SIZEOF_VOID_P STREQUAL "8")
 		set(OPENSSL_OS_COMPILER "linux-x86_64")
@@ -32,14 +40,35 @@ if(NOT OPENSSL_OS_COMPILER)
 endif()
 
 find_program(MAKE_EXE NAMES gmake make)
-ExternalProject_Add(OpenSSL-ExternalProject
+find_program(PERL_EXECUTABLE NAMES perl)
+if(CMAKE_HOST_WIN32)
+	if(NOT PERL_EXECUTABLE)
+		message(FATAL_ERROR "Perl is required to build the bundled OpenSSL on Windows")
+	endif()
+	set(OPENSSL_CONFIGURE_CMD "${PERL_EXECUTABLE}" "<SOURCE_DIR>/Configure")
+else()
+	set(OPENSSL_CONFIGURE_CMD "<SOURCE_DIR>/Configure")
+endif()
+	ExternalProject_Add(OpenSSL-ExternalProject
 		URL https://www.openssl.org/source/openssl-1.1.1w.tar.gz
 		URL_HASH SHA256=cf3098950cb4d853ad95c0841f1f9c6d3dc102dccfcacd521d93925208b76ac8
+		PATCH_COMMAND ${PERL_EXECUTABLE}
+			"${CMAKE_CURRENT_LIST_DIR}/patch-openssl-android-windows.pl"
+			"<SOURCE_DIR>/Configurations"
 		INSTALL_DIR "${OPENSSL_INSTALL_DIR}"
 		CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env ${OPENSSL_BUILD_ENV}
-			"<SOURCE_DIR>/Configure" "--prefix=<INSTALL_DIR>" no-shared ${OPENSSL_CONFIG_EXTRA_ARGS} "${OPENSSL_OS_COMPILER}"
+			${OPENSSL_CONFIGURE_CMD} "--prefix=<INSTALL_DIR>" no-shared ${OPENSSL_CONFIG_EXTRA_ARGS} "${OPENSSL_OS_COMPILER}"
 		BUILD_COMMAND ${CMAKE_COMMAND} -E env ${OPENSSL_BUILD_ENV} "${MAKE_EXE}" -j4 build_libs
-		INSTALL_COMMAND ${CMAKE_COMMAND} -E env ${OPENSSL_BUILD_ENV} "${MAKE_EXE}" install_dev)
+		# install_dev in the OpenSSL Makefile uses POSIX shell syntax (if/[ / set -e)
+		# that cmd.exe cannot run, so the "install" step is replaced with direct
+		# cmake -E copies of the built static libs and headers.
+		INSTALL_COMMAND ${CMAKE_COMMAND} -E make_directory "<INSTALL_DIR>/lib"
+			COMMAND ${CMAKE_COMMAND} -E copy libcrypto.a libssl.a "<INSTALL_DIR>/lib/"
+			COMMAND ${CMAKE_COMMAND} -E make_directory "<INSTALL_DIR>/include/openssl"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "<SOURCE_DIR>/include/openssl" "<INSTALL_DIR>/include/openssl/"
+			COMMAND ${CMAKE_COMMAND} -E copy "include/openssl/opensslconf.h" "<INSTALL_DIR>/include/openssl/opensslconf.h"
+			COMMAND ${CMAKE_COMMAND} -E make_directory "<INSTALL_DIR>/include/crypto"
+			COMMAND ${CMAKE_COMMAND} -E copy "include/crypto/bn_conf.h" "include/crypto/dso_conf.h" "<INSTALL_DIR>/include/crypto/")
 
 add_library(OpenSSL_Crypto INTERFACE)
 add_dependencies(OpenSSL_Crypto OpenSSL-ExternalProject)

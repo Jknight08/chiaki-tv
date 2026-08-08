@@ -62,6 +62,14 @@ android {
         cmake {
             version "3.22.1"
             path rootCMakeLists
+            // The bundled OpenSSL is built with GNU make, which cannot handle
+            // spaces in paths. AGP places the native build under .cxx inside the
+            // project dir; if that path contains spaces, OpenSSL fails to build.
+            // Redirect the whole native build to a space-free staging dir when one
+            // is provided via CHIAKI_CXX_DIR (e.g. C:\chiaki-native-build).
+            if(System.getenv("CHIAKI_CXX_DIR")) {
+                buildStagingDirectory = file(System.getenv("CHIAKI_CXX_DIR"))
+            }
         }
     }
     signingConfigs {
