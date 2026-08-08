@@ -159,6 +159,21 @@ typedef struct android_chiaki_session_t
 	AndroidChiakiVideoDecoder video_decoder;
 	AndroidChiakiAudioDecoder audio_decoder;
 	void *audio_output;
+
+	// Fix: guards against sessionFree() finalizing the session/decoder while
+	// the session/takion thread is still running. chiaki_session_fini() does
+	// NOT stop or join any thread by itself; that is normally the caller's
+	// (Kotlin's) responsibility via sessionStop()+sessionJoin() before
+	// sessionFree(). If that ordering is ever skipped (error path, early
+	// cancel, etc.), the takion thread can still deliver AV samples into
+	// android_chiaki_video_decoder_video_sample() after the decoder's mutex
+	// has been destroyed -> use-after-free / SIGSEGV. These flags make
+	// sessionFree() always wait for stop+join exactly once, regardless of
+	// whether Kotlin already called them -- and avoid ever joining a thread
+	// that was never started (chiaki_session_start() failed, or the session
+	// was torn down before the user ever pressed connect).
+	bool session_started;
+	bool stopped_and_joined;
 } AndroidChiakiSession;
 
 static void android_chiaki_event_cb(ChiakiEvent *event, void *user)
@@ -371,6 +386,24 @@ JNIEXPORT void JNICALL JNI_FCN(sessionFree)(JNIEnv *env, jobject obj, jlong ptr)
 	if(!session)
 		return;
 	CHIAKI_LOGI(session->log, "Shutting down JNI Session");
+
+	// Fix (SIGSEGV use-after-free): chiaki_session_fini() does not stop or
+	// join the session/takion thread. If Kotlin's teardown path reached
+	// sessionFree() without first calling sessionStop()+sessionJoin() (e.g.
+	// an early-cancel or error path), that thread could still be delivering
+	// AV samples into the video decoder while we destroy it below. Force
+	// stop+join here, exactly once, before finalizing anything -- but only
+	// if the session thread was actually started; otherwise there is no
+	// thread to join and calling chiaki_session_join() on one would be
+	// undefined behavior.
+	if(session->session_started && !session->stopped_and_joined)
+	{
+		CHIAKI_LOGI(session->log, "sessionFree() called without prior stop+join, forcing it now");
+		chiaki_session_stop(&session->session);
+		chiaki_session_join(&session->session);
+		session->stopped_and_joined = true;
+	}
+
 	chiaki_session_fini(&session->session);
 	android_chiaki_video_decoder_fini(&session->video_decoder);
 	android_chiaki_audio_decoder_fini(&session->audio_decoder);
@@ -387,7 +420,12 @@ JNIEXPORT jint JNICALL JNI_FCN(sessionStart)(JNIEnv *env, jobject obj, jlong ptr
 {
 	AndroidChiakiSession *session = (AndroidChiakiSession *)ptr;
 	CHIAKI_LOGI(session->log, "Start JNI Session");
-	return chiaki_session_start(&session->session);
+	ChiakiErrorCode err = chiaki_session_start(&session->session);
+	// Only mark as started if the thread creation actually succeeded --
+	// this is what sessionFree() checks before attempting to join it.
+	if(err == CHIAKI_ERR_SUCCESS)
+		session->session_started = true;
+	return err;
 }
 
 JNIEXPORT jint JNICALL JNI_FCN(sessionStop)(JNIEnv *env, jobject obj, jlong ptr)
@@ -401,7 +439,11 @@ JNIEXPORT jint JNICALL JNI_FCN(sessionJoin)(JNIEnv *env, jobject obj, jlong ptr)
 {
 	AndroidChiakiSession *session = (AndroidChiakiSession *)ptr;
 	CHIAKI_LOGI(session->log, "Join JNI Session");
-	return chiaki_session_join(&session->session);
+	ChiakiErrorCode err = chiaki_session_join(&session->session);
+	// Mark as joined so sessionFree() below knows the session/takion thread
+	// has already fully exited and won't try to stop+join it again.
+	session->stopped_and_joined = true;
+	return err;
 }
 
 JNIEXPORT void JNICALL JNI_FCN(sessionSetSurface)(JNIEnv *env, jobject obj, jlong ptr, jobject surface)
