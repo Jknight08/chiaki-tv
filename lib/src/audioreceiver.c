@@ -2,12 +2,15 @@
 
 #include <chiaki/audioreceiver.h>
 #include <chiaki/session.h>
+#include <chiaki/time.h>
 
 #include <stdlib.h>
 #include <string.h>
 
 #define CHIAKI_AUDIO_JITTER_PREFILL 3
 #define CHIAKI_AUDIO_JITTER_BUFFER_SIZE 8
+// Cada cuánto se vuelca el resumen ChiakiMetrics de jitter a logcat.
+#define CHIAKI_AUDIO_METRICS_LOG_INTERVAL_US (5 * 1000 * 1000)
 
 static void chiaki_audio_receiver_frame(ChiakiAudioReceiver *audio_receiver, ChiakiSeqNum16 frame_index, bool is_haptics, uint8_t *buf, size_t buf_size);
 static void chiaki_audio_receiver_clear_jitter_buffer(ChiakiAudioReceiver *audio_receiver);
@@ -29,6 +32,15 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_audio_receiver_init(ChiakiAudioReceiver *au
 	audio_receiver->frame_index_startup = true;
 	audio_receiver->jitter_buffer_count = 0;
 	memset(audio_receiver->jitter_buffer, 0, sizeof(audio_receiver->jitter_buffer));
+
+	audio_receiver->metrics_window_start_us = chiaki_time_now_monotonic_us();
+	audio_receiver->metrics_occupancy_min = CHIAKI_AUDIO_JITTER_BUFFER_SIZE;
+	audio_receiver->metrics_occupancy_max = 0;
+	audio_receiver->metrics_occupancy_sum = 0;
+	audio_receiver->metrics_occupancy_samples = 0;
+	audio_receiver->metrics_underrun_count = 0;
+	audio_receiver->metrics_stall_count = 0;
+	audio_receiver->metrics_conceal_count = 0;
 
 	ChiakiErrorCode err = chiaki_mutex_init(&audio_receiver->mutex, false);
 	if(err != CHIAKI_ERR_SUCCESS)
@@ -200,6 +212,16 @@ static void chiaki_audio_receiver_frame(ChiakiAudioReceiver *audio_receiver, Chi
 
 		if(audio_receiver->playback_started && audio_receiver->next_frame_index_valid)
 		{
+			// Sample de ocupación del jitter buffer en cada pasada, previo a
+			// consumir/insertar nada en este ciclo.
+			size_t occ = audio_receiver->jitter_buffer_count;
+			if(occ < audio_receiver->metrics_occupancy_min)
+				audio_receiver->metrics_occupancy_min = occ;
+			if(occ > audio_receiver->metrics_occupancy_max)
+				audio_receiver->metrics_occupancy_max = occ;
+			audio_receiver->metrics_occupancy_sum += occ;
+			audio_receiver->metrics_occupancy_samples++;
+
 			int slot = chiaki_audio_receiver_find_audio_slot(audio_receiver, audio_receiver->next_frame_index);
 			if(slot >= 0)
 			{
@@ -242,7 +264,45 @@ static void chiaki_audio_receiver_frame(ChiakiAudioReceiver *audio_receiver, Chi
 					deliver_buf_size = 0;
 					audio_receiver->frame_index_prev = audio_receiver->next_frame_index;
 					audio_receiver->next_frame_index++;
+					audio_receiver->metrics_conceal_count++;
 				}
+				else
+				{
+					// Hay frames en el buffer pero no el lookahead necesario
+					// todavía para ocultar la pérdida con seguridad: se espera.
+					audio_receiver->metrics_stall_count++;
+				}
+			}
+			else
+			{
+				// jitter_buffer_count == 0: no hay nada para entregar ni ocultar.
+				audio_receiver->metrics_underrun_count++;
+			}
+
+			uint64_t now_us = chiaki_time_now_monotonic_us();
+			if(now_us - audio_receiver->metrics_window_start_us >= CHIAKI_AUDIO_METRICS_LOG_INTERVAL_US)
+			{
+				uint64_t avg_x100 = audio_receiver->metrics_occupancy_samples
+					? (audio_receiver->metrics_occupancy_sum * 100) / audio_receiver->metrics_occupancy_samples
+					: 0;
+				CHIAKI_LOGI(audio_receiver->log,
+					"ChiakiMetrics jitter occupancy_min=%zu occupancy_max=%zu occupancy_avg_x100=%llu "
+					"underrun=%llu stall=%llu conceal=%llu",
+					audio_receiver->metrics_occupancy_min,
+					audio_receiver->metrics_occupancy_max,
+					(unsigned long long)avg_x100,
+					(unsigned long long)audio_receiver->metrics_underrun_count,
+					(unsigned long long)audio_receiver->metrics_stall_count,
+					(unsigned long long)audio_receiver->metrics_conceal_count);
+
+				audio_receiver->metrics_window_start_us = now_us;
+				audio_receiver->metrics_occupancy_min = CHIAKI_AUDIO_JITTER_BUFFER_SIZE;
+				audio_receiver->metrics_occupancy_max = 0;
+				audio_receiver->metrics_occupancy_sum = 0;
+				audio_receiver->metrics_occupancy_samples = 0;
+				audio_receiver->metrics_underrun_count = 0;
+				audio_receiver->metrics_stall_count = 0;
+				audio_receiver->metrics_conceal_count = 0;
 			}
 		}
 

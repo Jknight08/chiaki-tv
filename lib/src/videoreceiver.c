@@ -2,10 +2,15 @@
 
 #include <chiaki/videoreceiver.h>
 #include "../include/chiaki/session.h"
+#include <chiaki/time.h>
 
 #include <string.h>
 
+// Cada cuánto se vuelca el resumen ChiakiMetrics de recuperación de gaps.
+#define CHIAKI_VIDEO_METRICS_LOG_INTERVAL_US (5 * 1000 * 1000)
+
 static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *video_receiver);
+static void video_receiver_metrics_maybe_log(ChiakiVideoReceiver *video_receiver);
 
 static void add_ref_frame(ChiakiVideoReceiver *video_receiver, int32_t frame)
 {
@@ -50,6 +55,13 @@ CHIAKI_EXPORT void chiaki_video_receiver_init(ChiakiVideoReceiver *video_receive
 
 	video_receiver->frames_lost = 0;
 	video_receiver->frames_lost_total = 0;
+
+	video_receiver->metrics_window_start_us = chiaki_time_now_monotonic_us();
+	video_receiver->metrics_gap_detected_at_us = 0;
+	video_receiver->metrics_gap_count = 0;
+	video_receiver->metrics_recovery_latency_sum_us = 0;
+	video_receiver->metrics_recovery_latency_max_us = 0;
+	video_receiver->metrics_recovery_pending = 0;
 	memset(video_receiver->reference_frames, -1, sizeof(video_receiver->reference_frames));
 	chiaki_bitstream_init(&video_receiver->bitstream, video_receiver->log, video_receiver->session->connect_info.video_profile.codec);
 	chiaki_mutex_init(&video_receiver->waiting_for_idr_mutex, false);
@@ -162,6 +174,14 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 			&& !(frame_index == 1 && video_receiver->frame_index_cur < 0)) // ok for frame 1
 		{
 			CHIAKI_LOGW(video_receiver->log, "Detected missing or corrupt frame(s) from %d to %d", next_frame_expected, (int)frame_index);
+			if(video_receiver->metrics_gap_detected_at_us == 0)
+			{
+				// Solo marcamos el inicio del primer gap sin resolver: si hay
+				// gaps solapados, medimos desde el primero, que es el que
+				// realmente atrasa la recuperación end-to-end.
+				video_receiver->metrics_gap_detected_at_us = chiaki_time_now_monotonic_us();
+				video_receiver->metrics_gap_count++;
+			}
 			err = stream_connection_send_corrupt_frame(&video_receiver->session->stream_connection, next_frame_expected, frame_index - 1);
 			if(err != CHIAKI_ERR_SUCCESS)
 				CHIAKI_LOGW(video_receiver->log, "Error sending corrupt frame.");
@@ -313,7 +333,50 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 	video_receiver->frame_index_prev = video_receiver->frame_index_cur;
 
 	if(succ)
+	{
 		video_receiver->frame_index_prev_complete = video_receiver->frame_index_cur;
 
+		if(video_receiver->metrics_gap_detected_at_us != 0)
+		{
+			uint64_t now_us = chiaki_time_now_monotonic_us();
+			if(now_us >= video_receiver->metrics_gap_detected_at_us)
+			{
+				uint64_t latency_us = now_us - video_receiver->metrics_gap_detected_at_us;
+				video_receiver->metrics_recovery_latency_sum_us += latency_us;
+				if(latency_us > video_receiver->metrics_recovery_latency_max_us)
+					video_receiver->metrics_recovery_latency_max_us = latency_us;
+			}
+			video_receiver->metrics_gap_detected_at_us = 0;
+		}
+	}
+
+	video_receiver_metrics_maybe_log(video_receiver);
+
 	return CHIAKI_ERR_SUCCESS;
+}
+
+static void video_receiver_metrics_maybe_log(ChiakiVideoReceiver *video_receiver)
+{
+	uint64_t now_us = chiaki_time_now_monotonic_us();
+	if(now_us - video_receiver->metrics_window_start_us < CHIAKI_VIDEO_METRICS_LOG_INTERVAL_US)
+		return;
+
+	uint64_t gaps = video_receiver->metrics_gap_count;
+	uint64_t avg_us = gaps ? video_receiver->metrics_recovery_latency_sum_us / gaps : 0;
+	// pending==true: hay un gap detectado en esta ventana que todavía no se
+	// resolvió al momento del log (útil para distinguir "no hubo gaps" de
+	// "hay un gap activo que se está tardando en recuperar").
+	bool pending = video_receiver->metrics_gap_detected_at_us != 0;
+
+	CHIAKI_LOGI(video_receiver->log,
+		"ChiakiMetrics gap gap_count=%llu recovery_latency_avg_us=%llu recovery_latency_max_us=%llu pending=%d",
+		(unsigned long long)gaps,
+		(unsigned long long)avg_us,
+		(unsigned long long)video_receiver->metrics_recovery_latency_max_us,
+		(int)pending);
+
+	video_receiver->metrics_window_start_us = now_us;
+	video_receiver->metrics_gap_count = 0;
+	video_receiver->metrics_recovery_latency_sum_us = 0;
+	video_receiver->metrics_recovery_latency_max_us = 0;
 }

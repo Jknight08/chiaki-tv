@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <sys/resource.h>
 
+#include <chiaki/time.h>
+
 #define INPUT_BUFFER_TIMEOUT_MS 10
 
 static void *android_chiaki_video_decoder_output_thread_func(void *user);
@@ -25,6 +27,19 @@ ChiakiErrorCode android_chiaki_video_decoder_init(AndroidChiakiVideoDecoder *dec
 	decoder->target_height = target_height;
 	decoder->target_codec = codec;
 	decoder->shutdown_output = false;
+
+	memset(decoder->enqueue_time_us, 0, sizeof(decoder->enqueue_time_us));
+	decoder->metrics_window_start_us = chiaki_time_now_monotonic_us();
+	decoder->metrics_frames_decoded = 0;
+	decoder->metrics_decode_latency_sum_us = 0;
+	decoder->metrics_decode_latency_max_us = 0;
+	decoder->metrics_network_frames_lost = 0;
+	decoder->metrics_network_frames_recovered = 0;
+	decoder->metrics_output_format_changes = 0;
+	ChiakiErrorCode metrics_err = chiaki_mutex_init(&decoder->metrics_mutex, false);
+	if(metrics_err != CHIAKI_ERR_SUCCESS)
+		return metrics_err;
+
 	return chiaki_mutex_init(&decoder->codec_mutex, false);
 }
 
@@ -57,6 +72,7 @@ void android_chiaki_video_decoder_fini(AndroidChiakiVideoDecoder *decoder)
 	if(decoder->codec)
 		kill_decoder(decoder);
 	chiaki_mutex_fini(&decoder->codec_mutex);
+	chiaki_mutex_fini(&decoder->metrics_mutex);
 }
 
 void android_chiaki_video_decoder_set_surface(AndroidChiakiVideoDecoder *decoder, JNIEnv *env, jobject surface)
@@ -161,6 +177,16 @@ bool android_chiaki_video_decoder_video_sample(uint8_t *buf, size_t buf_size, in
 		goto beach;
 	}
 
+	if(frames_lost > 0 || frame_recovered)
+	{
+		chiaki_mutex_lock(&decoder->metrics_mutex);
+		if(frames_lost > 0)
+			decoder->metrics_network_frames_lost += (uint64_t)frames_lost;
+		if(frame_recovered)
+			decoder->metrics_network_frames_recovered++;
+		chiaki_mutex_unlock(&decoder->metrics_mutex);
+	}
+
 	while(buf_size > 0)
 	{
 		ssize_t codec_buf_index = AMediaCodec_dequeueInputBuffer(decoder->codec, INPUT_BUFFER_TIMEOUT_MS * 1000);
@@ -180,6 +206,8 @@ bool android_chiaki_video_decoder_video_sample(uint8_t *buf, size_t buf_size, in
 			codec_sample_size = codec_buf_size;
 		}
 		memcpy(codec_buf, buf, codec_sample_size);
+		uint64_t pts = decoder->timestamp_cur;
+		decoder->enqueue_time_us[pts % METRICS_INFLIGHT_WINDOW] = chiaki_time_now_monotonic_us();
 		media_status_t r = AMediaCodec_queueInputBuffer(decoder->codec, (size_t)codec_buf_index, 0, codec_sample_size, decoder->timestamp_cur++, 0); // timestamp just raised by 1 for maximum realtime
 		if(r != AMEDIA_OK)
 		{
@@ -209,15 +237,62 @@ static void *android_chiaki_video_decoder_output_thread_func(void *user)
 		ssize_t status = AMediaCodec_dequeueOutputBuffer(decoder->codec, &info, -1);
 		if(status >= 0)
 		{
+			uint64_t now_us = chiaki_time_now_monotonic_us();
+			uint64_t pts = (uint64_t)info.presentationTimeUs;
+
 			AMediaCodec_releaseOutputBuffer(decoder->codec, (size_t)status, info.size != 0);
 			if(info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)
 			{
 				CHIAKI_LOGI(decoder->log, "AMediaCodec reported EOS");
 				break;
 			}
+
+			chiaki_mutex_lock(&decoder->metrics_mutex);
+			uint64_t enqueue_us = decoder->enqueue_time_us[pts % METRICS_INFLIGHT_WINDOW];
+			// enqueue_us==0 puede pasar en el primer frame o si el índice fue
+			// pisado por otro frame en tránsito (ventana llena) — se descarta
+			// esa muestra en vez de reportar una latencia inventada.
+			if(enqueue_us != 0 && now_us >= enqueue_us)
+			{
+				uint64_t latency_us = now_us - enqueue_us;
+				decoder->metrics_frames_decoded++;
+				decoder->metrics_decode_latency_sum_us += latency_us;
+				if(latency_us > decoder->metrics_decode_latency_max_us)
+					decoder->metrics_decode_latency_max_us = latency_us;
+			}
+
+			if(now_us - decoder->metrics_window_start_us >= METRICS_LOG_INTERVAL_US)
+			{
+				uint64_t frames = decoder->metrics_frames_decoded;
+				uint64_t avg_us = frames ? decoder->metrics_decode_latency_sum_us / frames : 0;
+				CHIAKI_LOGI(decoder->log,
+					"ChiakiMetrics video decoded_frames=%llu decode_latency_avg_us=%llu decode_latency_max_us=%llu "
+					"network_frames_lost=%llu network_frames_recovered=%llu output_format_changes=%llu",
+					(unsigned long long)frames,
+					(unsigned long long)avg_us,
+					(unsigned long long)decoder->metrics_decode_latency_max_us,
+					(unsigned long long)decoder->metrics_network_frames_lost,
+					(unsigned long long)decoder->metrics_network_frames_recovered,
+					(unsigned long long)decoder->metrics_output_format_changes);
+
+				decoder->metrics_window_start_us = now_us;
+				decoder->metrics_frames_decoded = 0;
+				decoder->metrics_decode_latency_sum_us = 0;
+				decoder->metrics_decode_latency_max_us = 0;
+				decoder->metrics_network_frames_lost = 0;
+				decoder->metrics_network_frames_recovered = 0;
+				decoder->metrics_output_format_changes = 0;
+			}
+			chiaki_mutex_unlock(&decoder->metrics_mutex);
 		}
 		else
 		{
+			if(status == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
+			{
+				chiaki_mutex_lock(&decoder->metrics_mutex);
+				decoder->metrics_output_format_changes++;
+				chiaki_mutex_unlock(&decoder->metrics_mutex);
+			}
 			chiaki_mutex_lock(&decoder->codec_mutex);
 			bool shutdown = decoder->shutdown_output;
 			chiaki_mutex_unlock(&decoder->codec_mutex);

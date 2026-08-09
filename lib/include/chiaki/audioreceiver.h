@@ -45,6 +45,16 @@ typedef struct chiaki_audio_receiver_t
 		size_t buf_size;
 	} jitter_buffer[8];
 	size_t jitter_buffer_count;
+
+	// --- Instrumentación Fase 1 (paso 2, no altera el comportamiento del jitter buffer) ---
+	uint64_t metrics_window_start_us;
+	size_t metrics_occupancy_min;
+	size_t metrics_occupancy_max;
+	uint64_t metrics_occupancy_sum;
+	uint64_t metrics_occupancy_samples;
+	uint64_t metrics_underrun_count;  // buffer vacío, nada para entregar (silencio real)
+	uint64_t metrics_stall_count;     // hay datos pero no alcanza el lookahead para concealment
+	uint64_t metrics_conceal_count;   // pérdida ocultada exitosamente saltando el índice
 } ChiakiAudioReceiver;
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_audio_receiver_init(ChiakiAudioReceiver *audio_receiver, struct chiaki_session_t *session, ChiakiPacketStats *packet_stats);

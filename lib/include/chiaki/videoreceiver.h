@@ -28,6 +28,14 @@ typedef struct chiaki_video_receiver_t
 	int32_t frame_index_cur; // frame that is currently being filled
 	int32_t frame_index_prev; // last frame that has been at least partially decoded
 	int32_t frame_index_prev_complete; // last frame that has been completely decoded
+
+	// --- Instrumentación Fase 1 (paso 2, no altera la lógica de recuperación) ---
+	uint64_t metrics_window_start_us;
+	uint64_t metrics_gap_detected_at_us; // 0 = no hay gap pendiente de recuperación
+	uint64_t metrics_gap_count;
+	uint64_t metrics_recovery_latency_sum_us;
+	uint64_t metrics_recovery_latency_max_us;
+	uint64_t metrics_recovery_pending; // gaps detectados que todavía no se resolvieron en esta ventana
 	ChiakiFrameProcessor frame_processor;
 	ChiakiPacketStats *packet_stats;
 

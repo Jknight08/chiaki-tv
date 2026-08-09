@@ -6,8 +6,12 @@
 
 #include <chiaki/log.h>
 #include <chiaki/thread.h>
+#include <chiaki/time.h>
 
 #include <oboe/Oboe.h>
+
+// Cada cuánto se vuelca el resumen ChiakiMetrics de audio a logcat.
+#define AUDIO_METRICS_LOG_INTERVAL_US (5 * 1000 * 1000)
 
 #define BUFFER_CHUNK_SIZE 1024
 // Reduced from 32 -> 16 chunks (32KB -> 16KB max headroom, ~170ms -> ~85ms worst case) to cut
@@ -37,6 +41,12 @@ struct AudioOutput
 	oboe::ManagedStream stream;
 	AudioOutputCallback stream_callback;
 	AudioBuffer buf;
+
+	// --- Instrumentación Fase 1 (paso 2, no altera el pipeline de audio) ---
+	uint64_t metrics_window_start_us = 0;
+	uint64_t metrics_underflow_count = 0; // veces que buf.Pop entregó menos de lo pedido
+	uint64_t metrics_overflow_count = 0;  // veces que buf.Push no entró completo (frame descartado)
+	int32_t metrics_last_xrun_count = 0;  // último valor leído de stream->getXRunCount()
 
 	AudioOutput() : stream_callback(this) {}
 };
@@ -80,6 +90,11 @@ extern "C" void android_chiaki_audio_output_settings(uint32_t channels, uint32_t
 		CHIAKI_LOGI(ao->log, "Audio Output started Oboe stream");
 	else
 		CHIAKI_LOGE(ao->log, "Audio Output failed to start Oboe stream: %s", oboe::convertToText(result));
+
+	ao->metrics_window_start_us = chiaki_time_now_monotonic_us();
+	ao->metrics_underflow_count = 0;
+	ao->metrics_overflow_count = 0;
+	ao->metrics_last_xrun_count = 0;
 }
 
 extern "C" void android_chiaki_audio_output_frame(int16_t *buf, size_t samples_count, void *audio_output)
@@ -89,7 +104,10 @@ extern "C" void android_chiaki_audio_output_frame(int16_t *buf, size_t samples_c
 	size_t buf_size = samples_count * sizeof(int16_t);
 	size_t pushed = ao->buf.Push(reinterpret_cast<uint8_t *>(buf), buf_size);
 	if(pushed < buf_size)
+	{
+		ao->metrics_overflow_count++;
 		CHIAKI_LOGW(ao->log, "Audio Output Buffer Overflow!");
+	}
 }
 
 oboe::DataCallbackResult AudioOutputCallback::onAudioReady(oboe::AudioStream *stream, void *audio_data, int32_t num_frames)
@@ -109,8 +127,31 @@ oboe::DataCallbackResult AudioOutputCallback::onAudioReady(oboe::AudioStream *st
 
 	if(buf_size_delivered < buf_size_requested)
 	{
+		audio_output->metrics_underflow_count++;
 		CHIAKI_LOGV(audio_output->log, "Audio Output Buffer Underflow!");
 		memset(buf + buf_size_delivered, 0, buf_size_requested - buf_size_delivered);
+	}
+
+	uint64_t now_us = chiaki_time_now_monotonic_us();
+	if(now_us - audio_output->metrics_window_start_us >= AUDIO_METRICS_LOG_INTERVAL_US)
+	{
+		// getXRunCount() es acumulativo (total desde que se abrió el stream),
+		// no reseteable por Oboe: reportamos el delta contra la última lectura.
+		int32_t xrun_total = stream->getXRunCount().value();
+		int32_t xrun_delta = xrun_total - audio_output->metrics_last_xrun_count;
+		if(xrun_delta < 0)
+			xrun_delta = 0; // stream reabierto o contador reseteado por el driver
+
+		CHIAKI_LOGI(audio_output->log,
+			"ChiakiMetrics audio underflow=%llu overflow=%llu oboe_xrun_delta=%d",
+			(unsigned long long)audio_output->metrics_underflow_count,
+			(unsigned long long)audio_output->metrics_overflow_count,
+			xrun_delta);
+
+		audio_output->metrics_window_start_us = now_us;
+		audio_output->metrics_underflow_count = 0;
+		audio_output->metrics_overflow_count = 0;
+		audio_output->metrics_last_xrun_count = xrun_total;
 	}
 
 	return oboe::DataCallbackResult::Continue;
