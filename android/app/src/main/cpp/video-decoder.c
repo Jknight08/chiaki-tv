@@ -46,6 +46,46 @@ ChiakiErrorCode android_chiaki_video_decoder_init(AndroidChiakiVideoDecoder *dec
 			|| strstr(board, "t6d") != NULL;
 		decoder->frame_seq = 0;
 		decoder->next_render_ns = 0;
+
+		// Pacer Amlogic, ajustable sin recompilar (adb shell setprop ...):
+		//   debug.chiaki.pacer_lead_us   adelanto de un frame que llega tarde
+		//                                (antes fijo en 16666 = 1 vsync entero)
+		//   debug.chiaki.pacer_max_ahead vsyncs que puede acumular (antes 3)
+		//   debug.chiaki.pacer_drain_frames frames seguidos con un vsync de
+		//                                retraso de más antes de recortarlo
+		//                                (0 = no recortar nunca, como tv9)
+		// Por defecto: 8333 us, 3 y 60. Para volver exactamente a tv9:
+		// pacer_lead_us=16666 y pacer_drain_frames=0.
+		char prop[PROP_VALUE_MAX] = {0};
+		decoder->pacer_lead_ns = 8333000LL;
+		if(__system_property_get("debug.chiaki.pacer_lead_us", prop) > 0)
+		{
+			long v = strtol(prop, NULL, 10);
+			if(v >= 1000 && v <= 50000)
+				decoder->pacer_lead_ns = (int64_t)v * 1000LL;
+		}
+		decoder->pacer_max_ahead = 3;
+		memset(prop, 0, sizeof(prop));
+		if(__system_property_get("debug.chiaki.pacer_max_ahead", prop) > 0)
+		{
+			long v = strtol(prop, NULL, 10);
+			if(v >= 1 && v <= 6)
+				decoder->pacer_max_ahead = (int)v;
+		}
+		decoder->pacer_drain_frames = 60;
+		memset(prop, 0, sizeof(prop));
+		if(__system_property_get("debug.chiaki.pacer_drain_frames", prop) > 0)
+		{
+			long v = strtol(prop, NULL, 10);
+			if(v >= 0 && v <= 600)
+				decoder->pacer_drain_frames = (int)v;
+		}
+		decoder->pacer_ahead_streak = 0;
+		decoder->metrics_pacer_resets = 0;
+		decoder->metrics_pacer_drains = 0;
+		if(decoder->synthetic_pts)
+			CHIAKI_LOGI(log, "Amlogic pacer: lead %lld us, max ahead %d vsync, drain after %d frames",
+				(long long)(decoder->pacer_lead_ns / 1000), decoder->pacer_max_ahead, decoder->pacer_drain_frames);
 		CHIAKI_LOGI(log, "Video decoder SoC: hw=%s board=%s synthetic_pts=%d",
 			hw, board, decoder->synthetic_pts ? 1 : 0);
 	}
@@ -408,7 +448,9 @@ static void *android_chiaki_video_decoder_feed_thread_func(void *user)
 	AndroidChiakiVideoDecoder *decoder = user;
 
 	// Aquí sí conviene prioridad: es el hilo que mantiene al codec alimentado.
-	setpriority(PRIO_PROCESS, gettid(), -8);
+	// Sin root puede fallar: se registra para saberlo en vez de suponerlo.
+	if(setpriority(PRIO_PROCESS, gettid(), -8) != 0)
+		CHIAKI_LOGW(decoder->log, "Video feed thread: setpriority(-8) failed");
 
 	while(1)
 	{
@@ -525,9 +567,10 @@ static void *android_chiaki_video_decoder_output_thread_func(void *user)
 {
 	AndroidChiakiVideoDecoder *decoder = user;
 
-	// Raise scheduling priority of this thread only (self, via tid). Best-effort: if the
-	// process lacks permission to renice, this just fails silently and we keep default priority.
-	setpriority(PRIO_PROCESS, gettid(), -10);
+	// Subir la prioridad de este hilo (solo este tid). Sin permiso falla:
+	// se registra en vez de fallar en silencio.
+	if(setpriority(PRIO_PROCESS, gettid(), -10) != 0)
+		CHIAKI_LOGW(decoder->log, "Video output thread: setpriority(-10) failed");
 
 	while(1)
 	{
@@ -559,12 +602,41 @@ static void *android_chiaki_video_decoder_output_thread_func(void *user)
 				// Amlogic: el decoder entrega en ráfagas y el compositor
 				// descarta 1 de cada 3 frames. Se asigna a cada frame su
 				// propio vsync para que se presenten todos.
+				//
+				// Latencia:
+				//  - un frame que llega tarde se programa a now + pacer_lead
+				//    (medio vsync por defecto; antes un vsync entero siempre);
+				//  - tras una ráfaga los frames se apilan por delante y, como
+				//    luego siguen llegando a 60 fps, ese retraso extra no se
+				//    recuperaba nunca (hasta ~50 ms). Si dura pacer_drain_frames
+				//    seguidos, se recorta una vez: cuesta un frame justo después
+				//    de un corte de red, a cambio de no arrastrar el retraso.
 				const int64_t vsync_ns = 16666666LL;
 				int64_t now_ns = (int64_t)now_us * 1000LL;
 				if(decoder->next_render_ns < now_ns)
-					decoder->next_render_ns = now_ns + vsync_ns;
-				if(decoder->next_render_ns > now_ns + 3 * vsync_ns)
-					decoder->next_render_ns = now_ns + vsync_ns;
+					decoder->next_render_ns = now_ns + decoder->pacer_lead_ns;
+				if(decoder->next_render_ns > now_ns + (int64_t)decoder->pacer_max_ahead * vsync_ns)
+				{
+					decoder->next_render_ns = now_ns + decoder->pacer_lead_ns;
+					decoder->pacer_ahead_streak = 0;
+					decoder->metrics_pacer_resets++;
+				}
+				else if(decoder->pacer_drain_frames > 0)
+				{
+					// "Un vsync de más" = más allá de lo que da el adelanto normal.
+					int64_t ahead_ns = decoder->next_render_ns - now_ns;
+					if(ahead_ns > decoder->pacer_lead_ns + vsync_ns + 2000000LL)
+					{
+						if(++decoder->pacer_ahead_streak >= decoder->pacer_drain_frames)
+						{
+							decoder->next_render_ns -= vsync_ns;
+							decoder->pacer_ahead_streak = 0;
+							decoder->metrics_pacer_drains++;
+						}
+					}
+					else
+						decoder->pacer_ahead_streak = 0;
+				}
 				AMediaCodec_releaseOutputBufferAtTime(decoder->codec, (size_t)status, decoder->next_render_ns);
 				decoder->next_render_ns += vsync_ns;
 			}
@@ -608,7 +680,7 @@ static void *android_chiaki_video_decoder_output_thread_func(void *user)
 				chiaki_mutex_unlock(&decoder->queue_mutex);
 				CHIAKI_LOGI(decoder->log,
 					"ChiakiMetrics video submitted_frames=%llu outputs_total=%llu decoded_frames=%llu no_render=%llu input_fail=%llu decode_latency_avg_us=%llu decode_latency_max_us=%llu "
-					"network_frames_lost=%llu network_frames_recovered=%llu output_format_changes=%llu queue_dropped=%llu queue_depth=%d out_burst=%llu out_stall=%llu",
+					"network_frames_lost=%llu network_frames_recovered=%llu output_format_changes=%llu queue_dropped=%llu queue_depth=%d out_burst=%llu out_stall=%llu pacer_resets=%llu pacer_drains=%llu",
 					(unsigned long long)submitted,
 					(unsigned long long)outputs,
 					(unsigned long long)frames,
@@ -622,7 +694,9 @@ static void *android_chiaki_video_decoder_output_thread_func(void *user)
 					(unsigned long long)queue_dropped,
 					queue_depth,
 					(unsigned long long)decoder->metrics_out_burst,
-					(unsigned long long)decoder->metrics_out_stall);
+					(unsigned long long)decoder->metrics_out_stall,
+					(unsigned long long)decoder->metrics_pacer_resets,
+					(unsigned long long)decoder->metrics_pacer_drains);
 
 				decoder->metrics_window_start_us = now_us;
 				decoder->metrics_frames_submitted = 0;
@@ -637,6 +711,8 @@ static void *android_chiaki_video_decoder_output_thread_func(void *user)
 				decoder->metrics_output_format_changes = 0;
 				decoder->metrics_out_burst = 0;
 				decoder->metrics_out_stall = 0;
+				decoder->metrics_pacer_resets = 0;
+				decoder->metrics_pacer_drains = 0;
 			}
 			chiaki_mutex_unlock(&decoder->metrics_mutex);
 		}

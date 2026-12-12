@@ -64,8 +64,8 @@ android {
             dimension "device"
             // Los TVs (MT5867 y Amlogic T6D) son 32-bit:
             // ro.product.cpu.abilist=armeabi-v7a,armeabi.
-            versionCode 23
-            versionName chiakiVersion + "-tv9"
+            versionCode 24
+            versionName chiakiVersion + "-tv10"
             ndk {
                 abiFilters "armeabi-v7a"
             }

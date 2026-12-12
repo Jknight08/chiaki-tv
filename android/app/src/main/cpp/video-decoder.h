@@ -73,6 +73,16 @@ typedef struct android_chiaki_video_decoder_t
 	// compositor descarta el sobrante. Se asigna a cada frame un vsync
 	// distinto para que se presenten todos (60 fps estables).
 	int64_t next_render_ns;
+	// Ajustes del pacer (leídos de propiedades debug.* al iniciar, ver .c):
+	//  pacer_lead_ns: con cuánto adelanto se programa un frame que llega tarde.
+	//  pacer_max_ahead: cuántos vsyncs por delante puede acumular el pacer.
+	int64_t pacer_lead_ns;
+	int pacer_max_ahead;
+	//  pacer_drain_frames: frames seguidos con un vsync de más antes de recortarlo (0 = nunca).
+	int pacer_drain_frames;
+	int pacer_ahead_streak;
+	uint64_t metrics_pacer_resets;             // reajustes por superar pacer_max_ahead
+	uint64_t metrics_pacer_drains;             // recortes de retraso acumulado
 
 	// --- Instrumentación Fase 1 (paso 2, sin efecto en el pipeline real) ---
 	ChiakiMutex metrics_mutex;

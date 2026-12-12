@@ -104,6 +104,14 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 		binding = ActivityStreamBinding.inflate(layoutInflater)
 		setContentView(binding.root)
 		window.decorView.setOnSystemUiVisibilityChangeListener(this)
+		// Input lag: por defecto Android agrupa los MotionEvent del mando y los
+		// entrega una vez por frame (al ritmo del Choreographer), lo que añade
+		// hasta ~16 ms antes de que el estado llegue a la consola. Pedir entrega
+		// sin agrupar para mando/joystick/gamepad hace que cada evento salga en
+		// cuanto llega del Bluetooth/USB.
+		if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+			window.decorView.requestUnbufferedDispatch(
+				InputDevice.SOURCE_JOYSTICK or InputDevice.SOURCE_GAMEPAD or InputDevice.SOURCE_DPAD)
 
 		viewModel.onScreenControlsEnabled.observe(this, Observer {
 			if(binding.onScreenControlsSwitch.isChecked != it)

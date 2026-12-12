@@ -8,12 +8,17 @@
 #include <media/NdkMediaFormat.h>
 
 #include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/resource.h>
 
 #define INPUT_BUFFER_TIMEOUT_MS 10
 
 static void *android_chiaki_audio_decoder_output_thread_func(void *user);
 static void android_chiaki_audio_decoder_header(ChiakiAudioHeader *header, void *user);
 static void android_chiaki_audio_decoder_frame(uint8_t *buf, size_t buf_size, void *user);
+static void android_chiaki_audio_decoder_enqueue_frame(uint8_t *buf, size_t buf_size, void *user);
+static void *android_chiaki_audio_decoder_feed_thread_func(void *user);
 
 ChiakiErrorCode android_chiaki_audio_decoder_init(AndroidChiakiAudioDecoder *decoder, ChiakiLog *log)
 {
@@ -26,7 +31,37 @@ ChiakiErrorCode android_chiaki_audio_decoder_init(AndroidChiakiAudioDecoder *dec
 	decoder->settings_cb = NULL;
 	decoder->frame_cb = NULL;
 
-	return chiaki_mutex_init(&decoder->codec_mutex, true);
+	decoder->queue_head = 0;
+	decoder->queue_count = 0;
+	decoder->queue_shutdown = false;
+	decoder->queue_dropped = 0;
+	memset(decoder->queue, 0, sizeof(decoder->queue));
+
+	ChiakiErrorCode err = chiaki_mutex_init(&decoder->codec_mutex, true);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	err = chiaki_mutex_init(&decoder->queue_mutex, false);
+	if(err != CHIAKI_ERR_SUCCESS)
+		goto error_codec_mutex;
+	err = chiaki_cond_init(&decoder->queue_cond);
+	if(err != CHIAKI_ERR_SUCCESS)
+		goto error_queue_mutex;
+	err = chiaki_thread_create(&decoder->feed_thread, android_chiaki_audio_decoder_feed_thread_func, decoder);
+	if(err != CHIAKI_ERR_SUCCESS)
+	{
+		CHIAKI_LOGE(log, "Failed to create feed thread for audio decoder");
+		goto error_queue_cond;
+	}
+	chiaki_thread_set_name(&decoder->feed_thread, "ChiakiAudioFeed");
+	return CHIAKI_ERR_SUCCESS;
+
+error_queue_cond:
+	chiaki_cond_fini(&decoder->queue_cond);
+error_queue_mutex:
+	chiaki_mutex_fini(&decoder->queue_mutex);
+error_codec_mutex:
+	chiaki_mutex_fini(&decoder->codec_mutex);
+	return err;
 }
 
 void android_chiaki_audio_decoder_shutdown_codec(AndroidChiakiAudioDecoder *decoder)
@@ -48,6 +83,21 @@ void android_chiaki_audio_decoder_shutdown_codec(AndroidChiakiAudioDecoder *deco
 
 void android_chiaki_audio_decoder_fini(AndroidChiakiAudioDecoder *decoder)
 {
+	// Parar primero el hilo que alimenta al codec.
+	chiaki_mutex_lock(&decoder->queue_mutex);
+	decoder->queue_shutdown = true;
+	chiaki_cond_signal(&decoder->queue_cond);
+	chiaki_mutex_unlock(&decoder->queue_mutex);
+	chiaki_thread_join(&decoder->feed_thread, NULL);
+	for(int i=0; i<AUDIO_QUEUE_DEPTH; i++)
+	{
+		free(decoder->queue[i].data);
+		decoder->queue[i].data = NULL;
+	}
+	decoder->queue_count = 0;
+	chiaki_cond_fini(&decoder->queue_cond);
+	chiaki_mutex_fini(&decoder->queue_mutex);
+
 	if(decoder->codec)
 		android_chiaki_audio_decoder_shutdown_codec(decoder);
 	chiaki_mutex_fini(&decoder->codec_mutex);
@@ -57,7 +107,74 @@ void android_chiaki_audio_decoder_get_sink(AndroidChiakiAudioDecoder *decoder, C
 {
 	sink->user = decoder;
 	sink->header_cb = android_chiaki_audio_decoder_header;
-	sink->frame_cb = android_chiaki_audio_decoder_frame;
+	sink->frame_cb = android_chiaki_audio_decoder_enqueue_frame;
+}
+
+// Corre en el hilo de recepción: solo copia y vuelve, nunca espera al codec.
+static void android_chiaki_audio_decoder_enqueue_frame(uint8_t *buf, size_t buf_size, void *user)
+{
+	AndroidChiakiAudioDecoder *decoder = user;
+	if(!buf_size)
+		return;
+	uint8_t *copy = malloc(buf_size);
+	if(!copy)
+		return;
+	memcpy(copy, buf, buf_size);
+
+	chiaki_mutex_lock(&decoder->queue_mutex);
+	if(decoder->queue_count == AUDIO_QUEUE_DEPTH)
+	{
+		// Cola llena: tirar el más antiguo. Para audio en directo es mejor
+		// perder 10 ms viejos que acumular retraso.
+		free(decoder->queue[decoder->queue_head].data);
+		decoder->queue[decoder->queue_head].data = NULL;
+		decoder->queue_head = (decoder->queue_head + 1) % AUDIO_QUEUE_DEPTH;
+		decoder->queue_count--;
+		decoder->queue_dropped++;
+	}
+	int idx = (decoder->queue_head + decoder->queue_count) % AUDIO_QUEUE_DEPTH;
+	decoder->queue[idx].data = copy;
+	decoder->queue[idx].size = buf_size;
+	decoder->queue_count++;
+	chiaki_cond_signal(&decoder->queue_cond);
+	chiaki_mutex_unlock(&decoder->queue_mutex);
+}
+
+static void *android_chiaki_audio_decoder_feed_thread_func(void *user)
+{
+	AndroidChiakiAudioDecoder *decoder = user;
+	if(setpriority(PRIO_PROCESS, gettid(), -8) != 0)
+		CHIAKI_LOGW(decoder->log, "Audio feed thread: setpriority(-8) failed");
+
+	uint64_t last_dropped_logged = 0;
+	while(1)
+	{
+		chiaki_mutex_lock(&decoder->queue_mutex);
+		while(decoder->queue_count == 0 && !decoder->queue_shutdown)
+			chiaki_cond_wait(&decoder->queue_cond, &decoder->queue_mutex);
+		if(decoder->queue_shutdown)
+		{
+			chiaki_mutex_unlock(&decoder->queue_mutex);
+			break;
+		}
+		AndroidChiakiAudioPendingFrame frame = decoder->queue[decoder->queue_head];
+		decoder->queue[decoder->queue_head].data = NULL;
+		decoder->queue_head = (decoder->queue_head + 1) % AUDIO_QUEUE_DEPTH;
+		decoder->queue_count--;
+		uint64_t dropped = decoder->queue_dropped;
+		chiaki_mutex_unlock(&decoder->queue_mutex);
+
+		if(dropped != last_dropped_logged)
+		{
+			CHIAKI_LOGW(decoder->log, "Audio queue full: %llu frames dropped so far", (unsigned long long)dropped);
+			last_dropped_logged = dropped;
+		}
+
+		// android_chiaki_audio_decoder_frame toma codec_mutex por su cuenta.
+		android_chiaki_audio_decoder_frame(frame.data, frame.size, decoder);
+		free(frame.data);
+	}
+	return NULL;
 }
 
 static void *android_chiaki_audio_decoder_output_thread_func(void *user)
