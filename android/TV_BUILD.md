@@ -332,10 +332,19 @@ configuración de empaquetado:
 cd "C:\Users\JK\Desktop\CHIAKI Codigo\chiaki-ng\android"
 $env:CHIAKI_CXX_DIR = 'C:\chiaki-native-build'   # ruta sin espacios (OpenSSL usa GNU make)
 .\gradlew.bat assembleTvRelease
-adb connect 192.168.1.107:5555    # MTK
-adb connect 192.168.1.106:5555    # Amlogic (el puerto cambia: mirar Depuración inalámbrica)
+
+# El TV se descubre por mDNS; la IP y el puerto cambian (DHCP + puerto aleatorio).
+adb mdns services                                  # buscar _adb-tls-connect._tcp
+adb connect 192.168.1.110:41781                    # ejemplo; usar el que salga
 adb install -r app\build\outputs\apk\tv\release\app-tv-release.apk
 ```
+
+> En el Amlogic, `:5555` da `unauthorized`: hay que usar el puerto de
+> `_adb-tls-connect._tcp`. Si el PC es nuevo, aceptar la huella RSA en el TV.
+
+Requisitos en un PC nuevo: **JDK 17**, Android SDK 34, **NDK 25.2.9519653**,
+**CMake 3.22.1** y clonar con `--recurse-submodules`. La primera compilación
+descarga OpenSSL/json-c/miniupnpc (necesita red) y tarda bastante.
 
 `assembleRelease` a secas compila **los dos** flavors.
 

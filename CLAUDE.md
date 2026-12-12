@@ -64,8 +64,9 @@ Comandos completos y listos para copiar en `android/TV_OPTIMIZATION_BRIEF.md §6
   (`beomil` = MTK, `alameda` = Amlogic), no por IP.
 - ADB del Amlogic: puerto **`_adb-tls-connect._tcp`** (mDNS), no el de pairing ni
   5555 (da `unauthorized`). `adb mdns services` para descubrirlo.
-- el repo tiene **submódulos** (`third-party/*`, `oboe`): clonar con
-  `--recurse-submodules`.
+- el repo tiene **submódulos** (`third-party/curl`, `gf-complete`, `jerasure`,
+  `nanopb`): clonar con `--recurse-submodules`. `oboe` viene por prefab (AAR),
+  no hace falta inicializarlo.
 
 ## Licencia
 
