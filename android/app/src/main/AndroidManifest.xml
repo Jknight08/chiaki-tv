@@ -52,10 +52,17 @@
         <activity
             android:name=".stream.StreamActivity"
             android:theme="@style/StreamTheme"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
 
         <activity
             android:name=".settings.SettingsActivity" />
+
+        <activity
+            android:name=".touchcontrols.TouchControlsEditorActivity"
+            android:theme="@style/AppTheme"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize" />
 
         <activity
             android:name=".regist.RegistActivity"

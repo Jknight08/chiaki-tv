@@ -16,7 +16,9 @@ data class ButtonLayout(
 
 data class ComboSlot(
 	val sourceIds: List<String> = emptyList(),
-	val label: String = ""
+	val label: String = "",
+	val icon: String = ComboButtonVisuals.DEFAULT_ICON,
+	val shape: String = ComboButtonVisuals.DEFAULT_SHAPE
 )
 
 /**
@@ -28,10 +30,6 @@ data class ComboSlot(
 class ControlsLayoutStore(context: Context)
 {
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-
-	var editModeEnabled: Boolean
-		get() = prefs.getBoolean(KEY_EDIT_MODE, false)
-		set(value) = prefs.edit().putBoolean(KEY_EDIT_MODE, value).apply()
 
 	fun getLayout(viewId: String): ButtonLayout
 	{
@@ -66,7 +64,12 @@ class ControlsLayoutStore(context: Context)
 		if(idsArray != null)
 			for(i in 0 until idsArray.length())
 				ids.add(idsArray.getString(i))
-		return ComboSlot(sourceIds = ids, label = obj.optString("label", ""))
+		return ComboSlot(
+			sourceIds = ids,
+			label = obj.optString("label", ""),
+			icon = obj.optString("icon", ComboButtonVisuals.DEFAULT_ICON),
+			shape = obj.optString("shape", ComboButtonVisuals.DEFAULT_SHAPE)
+		)
 	}
 
 	fun setCombo(slotId: String, combo: ComboSlot)
@@ -75,6 +78,8 @@ class ControlsLayoutStore(context: Context)
 		root.put(slotId, JSONObject().apply {
 			put("sourceIds", JSONArray(combo.sourceIds))
 			put("label", combo.label)
+			put("icon", combo.icon)
+			put("shape", combo.shape)
 		})
 		prefs.edit().putString(KEY_COMBOS, root.toString()).apply()
 	}
@@ -87,7 +92,6 @@ class ControlsLayoutStore(context: Context)
 
 	companion object
 	{
-		private const val KEY_EDIT_MODE = "controls_layout_edit_mode"
 		private const val KEY_LAYOUT = "controls_layout_json"
 		private const val KEY_COMBOS = "controls_layout_combos_json"
 

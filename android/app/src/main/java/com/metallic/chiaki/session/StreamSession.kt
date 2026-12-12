@@ -38,18 +38,32 @@ class StreamSession(val connectInfo: ConnectInfo, val logManager: LogManager, va
 		}
 	}
 
+	/** Hay una conexión nativa viva y no se ha cerrado ni fallado. */
+	val isAlive: Boolean
+		get() = session != null
+			&& _state.value != null
+			&& _state.value != StreamStateIdle
+			&& _state.value !is StreamStateQuit
+			&& _state.value !is StreamStateCreateError
+
 	fun shutdown()
 	{
 		session?.stop()
 		session?.dispose()
 		session = null
 		_state.value = StreamStateIdle
+		ActiveStream.clear(this)
 		//surfaceTexture?.release()
 	}
 
 	fun pause()
 	{
-		shutdown()
+		// TV: NO destruir la sesión al pausar la actividad. El botón de
+		// opciones/ajustes del televisor pausa StreamActivity y antes esto
+		// cerraba la sesión (la consola emitía Quit y la app volvía a la lista
+		// de consolas). Ahora la conexión se mantiene: el decoder se libera
+		// solo cuando la superficie desaparece y se recrea al volver.
+		// StreamActivity decide cuándo hacer un shutdown() real.
 	}
 
 	fun resume()
@@ -66,6 +80,7 @@ class StreamSession(val connectInfo: ConnectInfo, val logManager: LogManager, va
 			if(surface != null)
 				session.setSurface(surface)
 			this.session = session
+			ActiveStream.register(this)
 		}
 		catch(e: CreateError)
 		{

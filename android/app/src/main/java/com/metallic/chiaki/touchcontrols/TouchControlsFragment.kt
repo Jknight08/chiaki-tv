@@ -4,7 +4,6 @@ package com.metallic.chiaki.touchcontrols
 
 import android.os.Bundle
 import android.view.LayoutInflater
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.fragment.app.Fragment
@@ -171,7 +170,7 @@ class DefaultTouchControlsFragment : TouchControlsFragment()
 		"psButtonView" to ControllerState.BUTTON_PS
 	)
 
-	/** Applies saved offset/scale/visibility to every mappable element and makes it draggable. */
+	/** Applies saved offset/scale/visibility to every mappable element. */
 	private fun applyLayoutCustomization()
 	{
 		val store = ControlsLayoutStore(requireContext())
@@ -182,7 +181,6 @@ class DefaultTouchControlsFragment : TouchControlsFragment()
 			view.scaleX = layout.scale
 			view.scaleY = layout.scale
 			view.visibility = if(layout.visible) View.VISIBLE else View.GONE
-			makeDraggable(view, id, store)
 		}
 	}
 
@@ -207,7 +205,7 @@ class DefaultTouchControlsFragment : TouchControlsFragment()
 			view.translationX = layout.dx
 			view.translationY = layout.dy
 			view.visibility = if(layout.visible) View.VISIBLE else View.GONE
-			makeDraggable(view, slotId, store)
+			view.setComboAppearance(combo.icon, combo.shape)
 
 			val mask = combo.sourceIds.fold(0U) { acc, id -> acc or (comboMaskMap[id] ?: 0U) }
 			val usesL2 = combo.sourceIds.contains("l2ButtonView")
@@ -218,47 +216,6 @@ class DefaultTouchControlsFragment : TouchControlsFragment()
 					if(usesL2) l2State = if(pressed) 255U else 0U
 					if(usesR2) r2State = if(pressed) 255U else 0U
 				}
-			}
-		}
-	}
-
-	/**
-	 * Drag-to-reposition, active only while ControlsLayoutStore.editModeEnabled is true.
-	 * When edit mode is off, the listener returns false for every event so it falls through
-	 * to the view's own onTouchEvent (normal gameplay input) untouched.
-	 */
-	private fun makeDraggable(view: View, viewId: String, store: ControlsLayoutStore)
-	{
-		var startRawX = 0f
-		var startRawY = 0f
-		var startDx = 0f
-		var startDy = 0f
-		view.setOnTouchListener { v, event ->
-			if(!store.editModeEnabled)
-				return@setOnTouchListener false
-			when(event.actionMasked)
-			{
-				MotionEvent.ACTION_DOWN ->
-				{
-					startRawX = event.rawX
-					startRawY = event.rawY
-					startDx = v.translationX
-					startDy = v.translationY
-					true
-				}
-				MotionEvent.ACTION_MOVE ->
-				{
-					v.translationX = startDx + (event.rawX - startRawX)
-					v.translationY = startDy + (event.rawY - startRawY)
-					true
-				}
-				MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-				{
-					val current = store.getLayout(viewId)
-					store.setLayout(viewId, current.copy(dx = v.translationX, dy = v.translationY))
-					true
-				}
-				else -> false
 			}
 		}
 	}

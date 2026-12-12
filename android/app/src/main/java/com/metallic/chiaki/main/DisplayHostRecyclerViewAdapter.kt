@@ -119,6 +119,16 @@ class DisplayHostRecyclerViewAdapter(
 				it.menuButton.isGone = true
 				it.menuButton.setOnClickListener(null)
 			}
+
+			// TV: the card blocks descendant focus (so the D-pad can land on it),
+			// which makes the overflow button unreachable. Long-press (hold OK on
+			// the remote/gamepad) opens the same menu.
+			val overflowButton = it.menuButton
+			it.root.setOnLongClickListener {
+				if(overflowButton.isVisible)
+					overflowButton.performClick()
+				true
+			}
 		}
 	}
 }

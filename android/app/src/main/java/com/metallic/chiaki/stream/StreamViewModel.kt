@@ -16,7 +16,6 @@ class StreamViewModel(val application: Application, val connectInfo: ConnectInfo
 	val preferences = Preferences(application)
 	val logManager = LogManager(application)
 
-	private var _session: StreamSession? = null
 	val input = StreamInput(application, preferences)
 	val session = StreamSession(connectInfo, logManager, preferences.logVerbose, input)
 
@@ -29,7 +28,10 @@ class StreamViewModel(val application: Application, val connectInfo: ConnectInfo
 	override fun onCleared()
 	{
 		super.onCleared()
-		_session?.shutdown()
+		// Si la actividad se destruye de verdad, cerrar la sesión nativa. Antes
+		// esto era un no-op (_session nunca se asignaba) y la consola se quedaba
+		// transmitiendo en segundo plano sin nadie que la pudiera recuperar.
+		session.shutdown()
 	}
 
 	fun setOnScreenControlsEnabled(enabled: Boolean)

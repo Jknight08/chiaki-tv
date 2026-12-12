@@ -5,7 +5,10 @@ package com.metallic.chiaki.stream
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.app.AlertDialog
+import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Matrix
 import android.net.wifi.WifiManager
 import android.os.*
@@ -42,19 +45,38 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 	{
 		const val EXTRA_CONNECT_INFO = "connect_info"
 		private const val HIDE_UI_TIMEOUT_MS = 2000L
+		// TV: margen que se mantiene la sesión viva tras pausar la actividad.
+		// El botón de opciones/ajustes del televisor (imagen, sonido...) pausa
+		// StreamActivity; con esto se puede ajustar sin perder el stream.
+		private const val PAUSE_SHUTDOWN_TIMEOUT_MS = 3 * 60 * 1000L
 	}
 
 	private lateinit var viewModel: StreamViewModel
 	private lateinit var binding: ActivityStreamBinding
 
 	private val uiVisibilityHandler = Handler(Looper.getMainLooper())
+	private val isTelevision by lazy {
+		(getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+	}
+	private val pauseShutdownHandler = Handler(Looper.getMainLooper())
+	private val pauseShutdownRunnable = Runnable {
+		// Se pausó y no se volvió en el margen: cerrar de verdad para no dejar
+		// la consola transmitiendo en segundo plano indefinidamente.
+		viewModel.session.shutdown()
+	}
 
 	override fun onCreate(savedInstanceState: Bundle?)
 	{
 		super.onCreate(savedInstanceState)
 
 		window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-		if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
+		// Sustained performance mode caps the SoC clock at a "guaranteed" level.
+		// On TV hardware (4x Cortex-A55 @ 1.45 GHz) that throws away the burst
+		// headroom the UI thread needs while the decoder streams, so keep it for
+		// mobile only.
+		val isTelevision = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager)
+			.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+		if(!isTelevision && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
 			window.setSustainedPerformanceMode(true)
 
 		val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -112,6 +134,21 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 
 		//viewModel.session.attachToTextureView(textureView)
 		viewModel.session.attachToSurfaceView(binding.surfaceView)
+		// TV: declarar que el contenido es 60 fps fijos. Así el compositor/panel
+		// elige el modo correcto y no retiene frames esperando un vsync distinto,
+		// lo que recorta latencia y evita micro-tirones.
+		if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+		{
+			binding.surfaceView.holder.addCallback(object : SurfaceHolder.Callback
+			{
+				override fun surfaceCreated(holder: SurfaceHolder)
+				{
+					holder.surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+				}
+				override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+				override fun surfaceDestroyed(holder: SurfaceHolder) {}
+			})
+		}
 		viewModel.session.state.observe(this, Observer { this.stateChanged(it) })
 		adjustStreamViewAspect()
 
@@ -152,18 +189,45 @@ class StreamActivity : AppCompatActivity(), View.OnSystemUiVisibilityChangeListe
 	{
 		super.onResume()
 		hideSystemUI()
+		pauseShutdownHandler.removeCallbacks(pauseShutdownRunnable)
 		viewModel.session.resume()
+	}
+
+	/**
+	 * Reenganche desde MainActivity (FLAG_ACTIVITY_REORDER_TO_FRONT) cuando se
+	 * vuelve a la app con una sesión viva. No se llama a super a propósito: el
+	 * intent nuevo no trae EXTRA_CONNECT_INFO y reemplazarlo rompería la
+	 * actividad si el sistema la recrea después.
+	 */
+	override fun onNewIntent(intent: Intent)
+	{
+		// Nada que hacer: la sesión ya está viva y la superficie se reengancha
+		// sola en surfaceChanged.
 	}
 
 	override fun onPause()
 	{
 		super.onPause()
-		viewModel.session.pause()
+		pauseShutdownHandler.removeCallbacks(pauseShutdownRunnable)
+		if(isTelevision)
+		{
+			// TV: NO cerrar la sesión al pausar. El overlay de ajustes del
+			// televisor pausa esta actividad y antes se cortaba el stream (la
+			// consola emitía Quit y la app volvía a la lista). Se mantiene viva
+			// y solo se cierra si no se vuelve en PAUSE_SHUTDOWN_TIMEOUT_MS.
+			pauseShutdownHandler.postDelayed(pauseShutdownRunnable, PAUSE_SHUTDOWN_TIMEOUT_MS)
+		}
+		else
+		{
+			// Comportamiento original fuera de TV.
+			viewModel.session.shutdown()
+		}
 	}
 
 	override fun onDestroy()
 	{
 		super.onDestroy()
+		pauseShutdownHandler.removeCallbacks(pauseShutdownRunnable)
 		if(wifiLock?.isHeld == true)
 			wifiLock?.release()
 		controlsDisposable.dispose()

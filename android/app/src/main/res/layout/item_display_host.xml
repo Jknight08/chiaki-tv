@@ -12,7 +12,10 @@
     android:layout_marginRight="8dp"
     android:layout_marginBottom="0dp"
     android:elevation="8dp"
-    android:foreground="?android:attr/selectableItemBackground">
+    android:focusable="true"
+    android:clickable="true"
+    android:descendantFocusability="blocksDescendants"
+    android:foreground="@drawable/host_item_foreground">
 
     <FrameLayout
         android:id="@+id/discoveredIndicatorLayout"

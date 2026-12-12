@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TV: the host card is focusable, so it needs a visible focus ring.
+     D-pad navigation has no hover/ripple, so the border is the only cue.
+     NOTE: no theme attributes here on purpose — this drawable is inflated as a
+     view foreground without a theme, and `?android:attr/...` references throw
+     UnsupportedOperationException in that path. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="4dp" />
+            <stroke
+                android:width="3dp"
+                android:color="@color/accent" />
+            <solid android:color="#33FFFFFF" />
+        </shape>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.content.ContextCompat
 import androidx.core.view.children
 import com.metallic.chiaki.R
 
@@ -49,10 +50,27 @@ class ButtonView @JvmOverloads constructor(
 		isClickable = true
 	}
 
+	/** Override the stock face-button look with a user-chosen icon + shape silhouette. */
+	fun setComboAppearance(iconKey: String, shapeKey: String)
+	{
+		comboAppearanceIdle = ContextCompat.getDrawable(context, ComboButtonVisuals.iconRes(iconKey))
+		comboAppearancePressed = ContextCompat.getDrawable(context, ComboButtonVisuals.iconRes(iconKey))?.mutate()?.apply {
+			setTint(0x88FFFFFF.toInt())
+		}
+		background = ContextCompat.getDrawable(context, ComboButtonVisuals.shapeRes(shapeKey))
+		invalidate()
+	}
+
+	private var comboAppearanceIdle: Drawable? = null
+	private var comboAppearancePressed: Drawable? = null
+
 	override fun onDraw(canvas: Canvas)
 	{
 		super.onDraw(canvas)
-		val drawable = if(buttonPressed) drawablePressed else drawableIdle
+		val drawable = if(buttonPressed)
+			(comboAppearancePressed ?: drawablePressed)
+		else
+			(comboAppearanceIdle ?: drawableIdle)
 		drawable?.setBounds(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
 		drawable?.draw(canvas)
 	}

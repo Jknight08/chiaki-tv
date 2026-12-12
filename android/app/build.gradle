@@ -47,6 +47,30 @@ android {
             }
         }
     }
+
+    // Dos APK con la MISMA base de código:
+    //   assemblePhoneRelease -> app-phone-release.apk (todas las ABIs)
+    //   assembleTvRelease    -> app-tv-release.apk    (solo armeabi-v7a)
+    // El perfil de rendimiento (PTS, bitrate, pacing) NO va aquí: se decide en
+    // runtime según el SoC, porque los dos TVs son modelos distintos.
+    flavorDimensions "device"
+    productFlavors {
+        phone {
+            dimension "device"
+            versionCode 12
+            versionName chiakiVersion
+        }
+        tv {
+            dimension "device"
+            // Los TVs (MT5867 y Amlogic T6D) son 32-bit:
+            // ro.product.cpu.abilist=armeabi-v7a,armeabi.
+            versionCode 23
+            versionName chiakiVersion + "-tv9"
+            ndk {
+                abiFilters "armeabi-v7a"
+            }
+        }
+    }
     buildFeatures {
         viewBinding true
     }
@@ -78,6 +102,12 @@ android {
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Sign the release build with the default debug keystore so it can be
+            // installed as an in-place update over the existing debug build on the
+            // TV (same certificate => app data / console registrations survive).
+            // If chiakiKeystore is set in local.properties, the block below
+            // overrides this with the custom release keystore.
+            signingConfig signingConfigs.debug
         }
     }
 
