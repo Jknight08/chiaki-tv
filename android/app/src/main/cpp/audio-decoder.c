@@ -117,6 +117,11 @@ static void android_chiaki_audio_decoder_header(ChiakiAudioHeader *header, void 
 	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, header->channels);
 	AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, header->rate);
 	// AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_PCM_ENCODING)
+	// Prefer low-latency, realtime decoding for audio as well. Same reasoning as the video
+	// decoder: literal key strings are used directly (they are not preprocessor macros) and
+	// unrecognized keys are silently ignored on codecs/API levels that don't support them.
+	AMediaFormat_setInt32(format, "low-latency", 1);
+	AMediaFormat_setInt32(format, "priority", 0);
 
 	AMediaCodec_configure(decoder->codec, format, NULL, NULL, 0); // TODO: check result
 	AMediaCodec_start(decoder->codec); // TODO: check result
@@ -183,7 +188,9 @@ static void android_chiaki_audio_decoder_frame(uint8_t *buf, size_t buf_size, vo
 		if(codec_buf_index < 0)
 		{
 			CHIAKI_LOGE(decoder->log, "Failed to get input audio buffer");
-			return;
+			// Sin esto se sale sin soltar codec_mutex y el siguiente
+			// set_surface/shutdown se queda colgado.
+			goto beach;
 		}
 
 		size_t codec_buf_size;

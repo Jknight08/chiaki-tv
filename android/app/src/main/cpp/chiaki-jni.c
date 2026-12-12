@@ -75,6 +75,23 @@ static jobject get_kotlin_global_object(JNIEnv *env, const char *id)
 static ChiakiLog global_log;
 JavaVM *global_vm;
 
+// C8: hilos attachados permanentemente al JVM. El destructor los suelta cuando
+// el hilo termina, en vez de hacer attach/detach en cada evento.
+static pthread_key_t jni_thread_key;
+static pthread_once_t jni_thread_key_once = PTHREAD_ONCE_INIT;
+
+static void jni_thread_key_detach(void *unused)
+{
+	(void)unused;
+	if(global_vm && *global_vm)
+		(*global_vm)->DetachCurrentThread(global_vm);
+}
+
+static void jni_thread_key_init(void)
+{
+	pthread_key_create(&jni_thread_key, jni_thread_key_detach);
+}
+
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved)
 {
 	global_vm = vm;
@@ -94,7 +111,16 @@ JNIEnv *attach_thread_jni()
 		return env;
 
 	if((*global_vm)->AttachCurrentThread(global_vm, &env, NULL) == 0)
+	{
+		// C8: el hilo se queda attached hasta que muera. Antes se hacía
+		// attach/detach en cada evento (incluidos los rumble, que llegan a
+		// decenas por segundo en juegos) y cada detach obliga al runtime a
+		// limpiar el estado del hilo. El destructor de la key lo suelta al
+		// terminar el hilo.
+		pthread_once(&jni_thread_key_once, jni_thread_key_init);
+		pthread_setspecific(jni_thread_key, (void *)1);
 		return env;
+	}
 
 	CHIAKI_LOGE(&global_log, "Failed to get JNIEnv from JavaVM or attach");
 	return NULL;
@@ -218,7 +244,8 @@ static void android_chiaki_event_cb(ChiakiEvent *event, void *user)
 			break;
 	}
 
-	(*global_vm)->DetachCurrentThread(global_vm);
+	// C8: sin DetachCurrentThread. El hilo queda attached hasta que termine
+	// (el destructor de jni_thread_key lo suelta).
 }
 
 JNIEXPORT void JNICALL JNI_FCN(sessionCreate)(JNIEnv *env, jobject obj, jobject result, jobject connect_info_obj, jstring log_file_str, jboolean log_verbose, jobject java_session)
@@ -286,6 +313,17 @@ JNIEXPORT void JNICALL JNI_FCN(sessionCreate)(JNIEnv *env, jobject obj, jobject 
 	connect_info.video_profile.codec = (ChiakiCodec)target_value;
 
 	connect_info.video_profile_auto_downgrade = true;
+
+	// Robustez frente a pérdidas reales (paridad con el build de escritorio):
+	// el GUI reporta como máximo un 5 % de pérdida al control de congestión de la
+	// consola. Con 0 (valor por defecto al no inicializarse) la consola SIEMPRE
+	// recibe "0 % de pérdida", así que nunca baja el bitrate cuando el enlace
+	// empeora y la imagen se corrompe sin recuperación.
+	connect_info.packet_loss_max = 0.05;
+	// Si falla el FEC, pedir un IDR a la consola en vez de esperar al siguiente
+	// keyframe natural (que puede tardar segundos): la imagen se recupera en un
+	// frame en lugar de dejar artefactos.
+	connect_info.enable_idr_on_fec_failure = true;
 
 	session = CHIAKI_NEW(AndroidChiakiSession);
 	if(!session)
@@ -449,7 +487,18 @@ JNIEXPORT jint JNICALL JNI_FCN(sessionJoin)(JNIEnv *env, jobject obj, jlong ptr)
 JNIEXPORT void JNICALL JNI_FCN(sessionSetSurface)(JNIEnv *env, jobject obj, jlong ptr, jobject surface)
 {
 	AndroidChiakiSession *session = (AndroidChiakiSession *)ptr;
-	android_chiaki_video_decoder_set_surface(&session->video_decoder, env, surface);
+	bool recreated = android_chiaki_video_decoder_set_surface(&session->video_decoder, env, surface);
+
+	// C6: si el codec se acaba de recrear (se recupero la superficie), pedir un
+	// IDR. Mientras tanto el receiver descarta los P-frames, que no se pueden
+	// decodificar sin las referencias perdidas.
+	if(surface && recreated && session->session.stream_connection.video_receiver)
+	{
+		chiaki_video_receiver_set_waiting_for_idr(session->session.stream_connection.video_receiver, true);
+		ChiakiErrorCode err = stream_connection_send_idr_request(&session->session.stream_connection);
+		if(err != CHIAKI_ERR_SUCCESS)
+			CHIAKI_LOGW(session->log, "Could not request IDR after surface restore: %s", chiaki_error_string(err));
+	}
 }
 
 JNIEXPORT void JNICALL JNI_FCN(sessionSetControllerState)(JNIEnv *env, jobject obj, jlong ptr, jobject controller_state_java)
@@ -563,7 +612,8 @@ static void android_discovery_service_cb(ChiakiDiscoveryHost *hosts, size_t host
 
 	E->CallVoidMethod(env, service->java_service, service->java_service_hosts_updated_meth, r);
 
-	(*global_vm)->DetachCurrentThread(global_vm);
+	// C8: sin DetachCurrentThread. El hilo queda attached hasta que termine
+	// (el destructor de jni_thread_key lo suelta).
 }
 
 static ChiakiErrorCode sockaddr_from_java(JNIEnv *env, jobject /*InetSocketAddress*/ sockaddr_obj, struct sockaddr **addr, size_t *addr_size)
@@ -770,7 +820,8 @@ static void android_chiaki_regist_cb(ChiakiRegistEvent *event, void *user)
 	if(java_event)
 		E->CallVoidMethod(env, regist->java_regist, regist->java_regist_event_meth, java_event);
 
-	(*global_vm)->DetachCurrentThread(global_vm);
+	// C8: sin DetachCurrentThread. El hilo queda attached hasta que termine
+	// (el destructor de jni_thread_key lo suelta).
 }
 
 static void android_chiaki_regist_fini_partial(JNIEnv *env, AndroidChiakiRegist *regist)

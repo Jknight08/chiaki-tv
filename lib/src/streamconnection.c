@@ -693,7 +693,7 @@ static void stream_connection_takion_data_idle(ChiakiStreamConnection *stream_co
 	case tkproto_TakionMessage_PayloadType_CONNECTIONQUALITY:
 	{
 		tkproto_ConnectionQualityPayload q = msg.connection_quality_payload;
-		CHIAKI_LOGV(
+		CHIAKI_LOGI(
 			stream_connection->log,
 			"StreamConnection received connection quality: target_bitrate=%d, "
 			"upstream_bitrate=%d, upstream_loss=%.4f, "
@@ -702,7 +702,7 @@ static void stream_connection_takion_data_idle(ChiakiStreamConnection *stream_co
 			 q.upstream_loss,
 			 q.disable_upstream_audio, q.rtt, q.loss);
 		stream_connection->measured_bitrate = chiaki_stream_stats_bitrate(&stream_connection->video_receiver->frame_processor.stream_stats, stream_connection->session->connect_info.video_profile.max_fps) / 1000000.0;
-		CHIAKI_LOGV(stream_connection->log, "StreamConnection measured bitrate: %.4f MBit/s", stream_connection->measured_bitrate);
+		CHIAKI_LOGI(stream_connection->log, "StreamConnection measured bitrate: %.4f MBit/s", stream_connection->measured_bitrate);
 		chiaki_stream_stats_reset(&stream_connection->video_receiver->frame_processor.stream_stats);
 		break;
 	}
@@ -1022,6 +1022,11 @@ static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream
 	launch_spec_json_size += 1; // we also want the trailing 0
 
 	CHIAKI_LOGV(stream_connection->log, "LaunchSpec: %s", launch_spec_buf.json);
+	// Sin secretos: solo lo que se negocia, para poder diagnosticar fps/bitrate.
+	CHIAKI_LOGI(stream_connection->log,
+		"LaunchSpec request: %ux%u @ %u fps, bitrate %u kbps, mtu %u, rtt %u ms",
+		launch_spec.width, launch_spec.height, launch_spec.max_fps,
+		launch_spec.bw_kbps_sent, launch_spec.mtu, launch_spec.rtt);
 
 	uint8_t launch_spec_json_enc[LAUNCH_SPEC_JSON_BUF_SIZE];
 	memset(launch_spec_json_enc, 0, (size_t)launch_spec_json_size);
