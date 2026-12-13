@@ -49,15 +49,22 @@ ChiakiErrorCode android_chiaki_video_decoder_init(AndroidChiakiVideoDecoder *dec
 
 		// Pacer Amlogic, ajustable sin recompilar (adb shell setprop ...):
 		//   debug.chiaki.pacer_lead_us   adelanto de un frame que llega tarde
-		//                                (antes fijo en 16666 = 1 vsync entero)
 		//   debug.chiaki.pacer_max_ahead vsyncs que puede acumular (antes 3)
 		//   debug.chiaki.pacer_drain_frames frames seguidos con un vsync de
 		//                                retraso de más antes de recortarlo
-		//                                (0 = no recortar nunca, como tv9)
-		// Por defecto: 8333 us, 3 y 60. Para volver exactamente a tv9:
-		// pacer_lead_us=16666 y pacer_drain_frames=0.
+		//                                (0 = no recortar nunca)
+		//
+		// Por defecto: 16666 us (1 vsync entero), 3 y 0.
+		// Medido en el T6D (2026-12-12, 6 rondas de 2 s cada una):
+		//   lead 8333  -> 36-47 fps, out_burst 30-90: el frame llega tarde
+		//                 al vsync del compositor, no se libera el buffer y
+		//                 el codec entra en rafagas.
+		//   lead 12500 -> 58-59.5 fps con algun 50 ms; 16666 es mas estable.
+		//   lead 16666 -> 59.94 fps, 0/126 perdidos, out_burst 1-2, en las 6.
+		//   drain 60   -> alguna ronda de 58.5 fps; con 0, 59.94 constante.
+		// El margen de un vsync entero es obligatorio: no bajarlo sin medir.
 		char prop[PROP_VALUE_MAX] = {0};
-		decoder->pacer_lead_ns = 8333000LL;
+		decoder->pacer_lead_ns = 16666666LL;
 		if(__system_property_get("debug.chiaki.pacer_lead_us", prop) > 0)
 		{
 			long v = strtol(prop, NULL, 10);
@@ -72,7 +79,7 @@ ChiakiErrorCode android_chiaki_video_decoder_init(AndroidChiakiVideoDecoder *dec
 			if(v >= 1 && v <= 6)
 				decoder->pacer_max_ahead = (int)v;
 		}
-		decoder->pacer_drain_frames = 60;
+		decoder->pacer_drain_frames = 0;
 		memset(prop, 0, sizeof(prop));
 		if(__system_property_get("debug.chiaki.pacer_drain_frames", prop) > 0)
 		{

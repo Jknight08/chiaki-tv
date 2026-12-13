@@ -1,40 +1,74 @@
 # Brief de optimización TV — estado y siguiente trabajo
 
-> Documento de traspaso. Escrito el **2026-12-12** sobre `1.10.0-tv9`
-> (`versionCode 23`). La historia detallada de cada parche está en
+> Documento de traspaso. Escrito el **2026-12-12** sobre `1.10.0-tv10`
+> (`versionCode 24`). La historia detallada de cada parche está en
 > **`TV_BUILD.md`**; aquí va lo que un agente nuevo necesita para continuar sin
 > repetir pruebas ya hechas.
 
 ---
 
-## 0. Cambios de tv10 (sin medir todavía en los TVs)
+## 0. Cambios de tv10 (medidos en el Amlogic T6D el 2026-12-12)
 
-`versionCode 24` / `versionName 1.10.0-tv10`. Escritos sin TV ni toolchain a
-mano: **hay que compilar y medir con el playbook del §6 antes de darlos por
-buenos.** Todos se pueden desactivar sin recompilar.
+`versionCode 24` / `versionName 1.10.0-tv10`. Todo se puede desactivar sin
+recompilar con propiedades `debug.chiaki.*` (se leen al crear la sesión).
 
 | Cambio | Fichero | Qué arregla | Cómo volver atrás |
 |---|---|---|---|
 | Entrega de eventos del mando sin agrupar (`requestUnbufferedDispatch` en la `decorView`, API 30+) | `stream/StreamActivity.kt` | Android agrupaba los `MotionEvent` del mando por frame: hasta ~16 ms de input lag | quitar el bloque (no hay propiedad) |
 | Jitter buffer de audio: colchón de 20 ms al arrancar y tras vaciarse, tope de 60 ms tirando lo más antiguo | `cpp/audio-output.cpp` | `underflow=181 overflow=21` por ventana (P5): microcortes de audio y latencia de audio que crecía tras ráfagas | `AUDIO_PREBUFFER_MS` / `AUDIO_MAX_LATENCY_MS` |
-| Pacer Amlogic: un frame que llega tarde va a `now + 8.3 ms` (antes `+16.7 ms`) | `cpp/video-decoder.c` | medio vsync menos de latencia de presentación, sin riesgo de colisión (el espaciado sigue siendo 1 vsync) | `setprop debug.chiaki.pacer_lead_us 16666` |
-| Pacer Amlogic: si va un vsync de más por delante durante 60 frames seguidos, se recorta uno | `cpp/video-decoder.c` | tras una ráfaga de red el retraso extra (hasta ~50 ms) no se recuperaba nunca (P3). Cuesta 1 frame justo después del corte | `setprop debug.chiaki.pacer_drain_frames 0` |
-| `setpriority` de los hilos de vídeo registra si falla | `cpp/video-decoder.c` | P4: saber si la prioridad se aplica de verdad | — |
-| Decoder de audio fuera del hilo de red: cola de 16 frames + `ChiakiAudioFeed` (prioridad -8) | `cpp/audio-decoder.c/.h` | el audio esperaba al codec (hasta 10 ms por frame) en el hilo takion, el mismo que recibe el vídeo y manda los ACK: frenaba la recepción. Es el mismo arreglo que ya tenía el vídeo | revertir el commit |
+| Decoder de audio fuera del hilo de red: cola de 16 frames + `ChiakiAudioFeed` (prioridad −8) | `cpp/audio-decoder.c/.h` | el audio esperaba al codec (hasta 10 ms por frame) en el hilo takion, el mismo que recibe el vídeo y manda los ACK: frenaba la recepción | revertir el commit |
+| `setpriority` de los hilos de vídeo/audio registra si falla | `cpp/video-decoder.c`, `cpp/audio-decoder.c` | P4: saber si la prioridad se aplica de verdad | — |
+| Pacer Amlogic con `pacer_lead_us` y `pacer_drain_frames` ajustables | `cpp/video-decoder.c` | instrumentación; por defecto queda como tv9 (ver abajo) | `setprop debug.chiaki.pacer_lead_us 16666`, `pacer_drain_frames 0` |
+
+### Resultados medidos (Amlogic, 6 rondas de 2 s)
+
+| Configuración del pacer | fps | vsyncs perdidos | out_burst |
+|---|---|---|---|
+| `lead 8333` (medio vsync) | **36–47** | 25–55 % | 30–90 |
+| `lead 12500` | 58.1–59.9 | 0–3.2 % | 1–4 |
+| **`lead 16666` + `drain 0`** (por defecto) | **59.94** | **0/126 en las 6** | **1–2** |
+| `lead 16666` + `drain 60` | 58.5–59.9 | 0–2.4 % | 0–7 |
+
+Conclusión: **el adelanto tiene que ser un vsync entero**. Con menos margen el
+frame pierde el vsync del compositor, el buffer no se libera y el codec entra en
+ráfagas (justo el síntoma que se veía en tv9 antes del pacer). Los 8.3 ms de
+tv10 eran una regresión; se corrigió el valor por defecto y el drain se deja en
+0 (con drain volvían a aparecer rondas de 58.5 y algún hueco de 50 ms).
+
+El resto de tv10 se comporta bien:
+
+- **Audio**: `underflow=0`, `rebuffer=0`, `overflow=0`, `level_bytes` 4.3–9.2 KB
+  (antes `underflow=181`). El jitter buffer y el hilo de audio funcionan. Al
+  arrancar puede salir un `underflow=1 / rebuffer=1`: es el prebuffer inicial.
+- **Decoder**: 300/300, 5.4–10 ms, `queue_dropped=0`, `network_frames_lost=0`
+  salvo los 3–8 frames que pierde el Wi-Fi de vez en cuando (RSSI −66 dBm).
+- **setpriority**: no aparece ningún `... setpriority(...) failed`: las
+  prioridades se aplican.
+
+Regresión hecha en el T6D:
+
+- **Home → volver**: pide IDR y reanuda en ~400 ms desde que se crea el
+  decoder (`Re-injected video header` → `Received IDR frame`).
+- **BACK**: cierra en ~380–400 ms; el log va `Stop JNI Session` →
+  `Session has quit` → `Audio Decoder sending EOS buffer` →
+  `JNI Session has quit`, sin cuelgues.
+- **3 reconexiones seguidas**: StreamActivity en ~1 s y BACK limpio en todas.
+  Una vez el IDR tardó > 7 s (la consola venía de cerrar la sesión anterior);
+  en el siguiente intento llegó en ~400 ms. No es un fallo del cliente.
+
+Pendiente de medir de tv10: `requestUnbufferedDispatch` (hace falta un mando y
+un juego real) y la prueba de 3 min con movimiento (§1).
 
 Métricas nuevas: `ChiakiMetrics video ... pacer_resets= pacer_drains=` y
 `ChiakiMetrics audio ... rebuffer= trimmed_bytes= level_bytes=`. Las
 propiedades `debug.chiaki.*` se leen al crear la sesión: cambiarlas y volver a
 conectar.
 
-Qué mirar al medir tv10:
-- Amlogic: mismas 6 rondas ≥ 59.4 fps; `pacer_drains` debe ser 0 casi siempre
-  y solo subir tras un `network_frames_lost`. Si sube sin pérdidas de red, poner
-  `pacer_drain_frames 0` y avisar.
-- Audio: `underflow`/`rebuffer` deberían bajar mucho; `level_bytes` entre ~4000
-  y ~11500 (20–60 ms a 48 kHz estéreo).
-- Log al arrancar: no deben salir `setpriority(...) failed`; si salen, P4 no
-  tiene efecto real.
+Qué mirar al medir:
+- Amlogic: 6 rondas ≥ 59.4 fps. Si salen rachas de 30–45 fps con `out_burst`
+  alto, mirar `Amlogic pacer: lead ...` en el log: alguien bajó el adelanto.
+- Audio: `underflow`/`rebuffer` ≈ 0; `level_bytes` entre ~4000 y ~11500
+  (20–60 ms a 48 kHz estéreo).
 - No debe salir `Audio queue full`; si sale a menudo, el codec de audio no da
   abasto y hay que mirarlo.
 - Regresión: conectar/desconectar varias veces y salir con BACK sin que se
