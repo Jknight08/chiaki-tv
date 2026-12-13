@@ -14,6 +14,9 @@ features**: es fluidez y cero pérdidas.
    (Wi-Fi), cómo medir y el backlog priorizado. **Empieza por aquí.**
 3. **`android/REMOTE_PLAY.md`** — acceso remoto con Tailscale (no se mete en la
    APK; se usa la app oficial en el TV + subnet router en casa).
+4. **`android/TV10_ANALYSIS.md`** — análisis completo de la validación de tv10
+   (2026-12-12): qué se midió, el fallo del pacer, el estado del Wi-Fi y el
+   backlog priorizado. Si retomas el proyecto, lee esto después del brief.
 
 ## Reglas duras (no las rompas)
 

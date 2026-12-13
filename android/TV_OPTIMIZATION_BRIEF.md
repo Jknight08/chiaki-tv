@@ -3,7 +3,8 @@
 > Documento de traspaso. Escrito el **2026-12-12** sobre `1.10.0-tv10`
 > (`versionCode 24`). La historia detallada de cada parche está en
 > **`TV_BUILD.md`**; aquí va lo que un agente nuevo necesita para continuar sin
-> repetir pruebas ya hechas.
+> repetir pruebas ya hechas. El análisis completo de la validación de tv10
+> (matriz del pacer, red y trampas de medición) está en **`TV10_ANALYSIS.md`**.
 
 ---
 
@@ -24,16 +25,18 @@ recompilar con propiedades `debug.chiaki.*` (se leen al crear la sesión).
 
 | Configuración del pacer | fps | vsyncs perdidos | out_burst |
 |---|---|---|---|
-| `lead 8333` (medio vsync) | **36–47** | 25–55 % | 30–90 |
-| `lead 12500` | 58.1–59.9 | 0–3.2 % | 1–4 |
+| `lead 8333` (medio vsync) | **36–55** | 25–55 % | 9–93 |
+| `lead 12500` + `drain 60` | 58.1–59.9 | 0–3.2 % | 1–7 |
+| `lead 12500` + `drain 0` | **30–46** | 28–95 % | 89–103 |
+| `lead 16666` + `drain 60` | 58.1–59.9 | 0–3.2 % | 0–7 |
 | **`lead 16666` + `drain 0`** (por defecto) | **59.94** | **0/126 en las 6** | **1–2** |
-| `lead 16666` + `drain 60` | 58.5–59.9 | 0–2.4 % | 0–7 |
 
 Conclusión: **el adelanto tiene que ser un vsync entero**. Con menos margen el
 frame pierde el vsync del compositor, el buffer no se libera y el codec entra en
 ráfagas (justo el síntoma que se veía en tv9 antes del pacer). Los 8.3 ms de
 tv10 eran una regresión; se corrigió el valor por defecto y el drain se deja en
-0 (con drain volvían a aparecer rondas de 58.5 y algún hueco de 50 ms).
+0. Un adelanto intermedio (12500) tampoco vale: con `drain 0` se descoloca y
+cae a 30–46 fps. El análisis completo está en **`TV10_ANALYSIS.md`**.
 
 El resto de tv10 se comporta bien:
 

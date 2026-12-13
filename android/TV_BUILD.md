@@ -312,14 +312,14 @@ build y el mismo TV:
 
 | `pacer_lead_us` | fps | vsyncs perdidos | `out_burst` |
 |---|---|---|---|
-| 8333 | 36–47 | 25–55 % | 30–90 |
-| 12500 | 58.1–59.9 | 0–3.2 % | 1–4 |
-| **16666** | **59.94** | **0/126** | **1–2** |
+| 8333 | 36–55 | 25–55 % | 9–93 |
+| 12500 + drain 60 | 58.1–59.9 | 0–3.2 % | 1–7 |
+| 12500 + drain 0 | 30–46 | 28–95 % | 89–103 |
+| **16666** + drain 0 | **59.94** | **0/126** | **1–2** |
 
-`pacer_drain_frames` vuelve a 0 (con 60 aparecían rondas de 58.5 fps y huecos
-de 50 ms): recortar un vsync hace que el frame siguiente llegue antes de
-tiempo y se pierda otro. Las tres propiedades se pueden cambiar en caliente con
-`setprop debug.chiaki.pacer_*` antes de conectar.
+Ojo: un adelanto que no sea múltiplo del vsync (12500) no es un buen
+compromiso; sin drain se descoloca y se hunde. Solo 16666 con `drain 0` da
+59.94 constante. El análisis completo está en `TV10_ANALYSIS.md`.
 
 Otras dos cosas aprendidas midiendo:
 
